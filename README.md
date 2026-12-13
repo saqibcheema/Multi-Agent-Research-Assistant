@@ -1,123 +1,75 @@
-# Multi-Agent Research Assistant
+# LaunchCheck PK
 
-A multi-agent research assistant built with the OpenAI Agents SDK, Olostep, and Reflex.
+**An AI chat agent that tells a first-time Daraz seller what they will really keep per piece, after Daraz fees, shipping, returns and Cash on Delivery problems. Every claim comes with a source button.**
 
-https://github.com/user-attachments/assets/9aee7d1e-7d3d-4c11-b286-a6b11fef2d8d
+Built for the Olostep "Agents at Work" hackathon.
 
-Enter a research question and the manager agent coordinates judges, retrieval tools, and an analyst agent to produce a polished, source-backed Markdown research report. The Reflex app renders the report in the browser and exports a formatted PDF.
+## What it does
 
-## Flow
+1. **Asks everything once.** The chat shows the 13 things it needs (product, cost, price, batch size, packaging, shipping, ads, return rate, your own minimum margin, ...) in one pre-filled box. The seller answers in one message. If something is missing or unreadable, it asks only about that, one item at a time. "I don't know" is allowed; a range like "500 to 700" becomes an average marked as the seller's estimate.
+2. **Reads the live market with Olostep.** Real Daraz search results (prices, units sold shown on the page, reviews) and real seller discussions from Reddit.
+3. **Calculates what the seller keeps.** Commission, payment fee, handling fee, shipping, returns, ads. Shows paper margin vs real margin, the break-even return rate, the lowest workable price, and a what-if table when something is unknown.
+4. **Gives a verdict against the seller's own limit:** BUILD, REFINE or STOP. The minimum margin is always the seller's number, never ours.
+5. **Shows sources as buttons.** A short label on the page, the full URL on hover, a click opens a new tab. A PDF or Markdown copy can be downloaded.
 
-```text
-User question
-    |
-    v
-Manager agent
-    |
-    +--> Olostep Answer API
-    |        |
-    |        v
-    |    Judge agent
-    |        |
-    |        +--> Good enough
-    |        |        |
-    |        |        v
-    |        |   Analyst agent --> Markdown report + sources
-    |        |
-    |        +--> Needs more evidence
-    |                 |
-    |                 v
-    |          Search with Scrape
-    |                 |
-    |                 v
-    |          Judge agent
-    |                 |
-    |                 +--> Good enough --> Analyst agent --> Markdown report + sources
-    |                 |
-    |                 +--> Still weak
-    |                         |
-    |                         v
-    |                  Multiple targeted searches
-    |                         |
-    |                         v
-    |                  Pick top 3 relevant URLs
-    |                         |
-    |                         v
-    |                  Scrape selected pages
-    |                         |
-    |                         v
-    +----------------> Analyst agent --> Markdown report + sources
-```
+## How Olostep is used
 
-![Trace Multi-Agent Research Assistant](research/image_1.png)
+| Step | Olostep call | Cost | Why |
+|---|---|---|---|
+| Market scan | `scrapes.create` on the Daraz search page (markdown) | 1 credit (retried with a wait if the product grid has not rendered, max 3) | Gets real listings: title, price, units sold, reviews, product URL. |
+| Seller risks | `searches.create` limited to `reddit.com` | about 15 credits per query | Finds posts where sellers and buyers describe returns, COD refusals, payouts, courier problems. |
+| Fee rules | `scrapes.create` on Daraz's official pages, run when `data/fees.json` was built | 1 credit per page | Payment fee 2.25%, handling-fee brackets, penalties, pickup fees, and the rule that commission is charged on the price including taxes. Each number in `data/fees.json` records its source URL and check date. |
 
-## Agents
+Results are cached locally (`cache/`), so repeating the same product costs no extra credits.
 
-| Agent | Role |
-|---|---|
-| **Manager** | Orchestrates the workflow and directly calls Olostep answer, search, and scrape tools. |
-| **Judge** | Evaluates the simple answer and search-with-scrape evidence before deciding whether to continue. |
-| **Analyst** | Writes the final Markdown research report from the gathered evidence. |
+## How hallucination is kept low
 
-## Retrieval Policy
+- **The AI never produces a number.** All maths is plain tested Python (`app/launchcheck/calc.py`). Daraz listings are parsed with ordinary code from Olostep's markdown, not by an AI.
+- **The only AI step** picks quotes from Reddit posts (Nebius, `gpt-oss-120b`). Code then keeps a quote only if it appears **word for word** in a post Olostep returned in this run. Quotes containing percentages are dropped, so no return-rate "statistics" are shown.
+- **Every link in the report is checked by code** against the sources of this run plus three official Daraz pages. Anything else is removed. Text from the web is escaped, so a Reddit post cannot inject HTML or links.
+- **Unknown stays unknown.** Missing inputs become labelled what-if scenarios or a "cannot judge yet" message. Assumptions are listed in the report.
+- **"What I could not verify"** is part of every report. Today that includes: the exact category commission rate (recorded from Daraz's May 2026 rate PDF, not re-checked), and sales, income and withholding tax (no official rate found, so none is applied unless the seller gives one).
 
-The manager follows a staged retrieval policy:
+## What it deliberately does not do
 
-1. Call the Olostep Answer API for a simple first answer.
-2. Ask the Judge whether that answer is sufficient (`score >= 0.85`).
-3. If weak, run Olostep Search with Scrape and ask the Judge again using the same `0.85` threshold.
-4. If still weak, run multiple targeted Olostep Search calls, select at least the top 3 relevant URLs, and scrape those pages.
-5. Send all answer, judge, search, and scrape evidence to the Analyst for the final report.
+No competitor profit estimates, no courier rankings, no return-rate statistics, no "monthly demand" claims (Daraz shows a running total of units sold), no fraud accusations, no tax or financial advice.
+
+## Known limits
+
+- Daraz only. Instagram and own-website selling are not analysed yet.
+- Reddit posts are anecdotes. The AI may occasionally pick a quote about a buyer rather than a seller; the quote is still real and linked.
+- Daraz sometimes returns the page before products render; the app retries, and says so in the report.
+- Category commission rates need a manual refresh when Daraz publishes new ones.
 
 ## Setup
 
-Install dependencies:
-
 ```bash
+python -m venv .venv
+.venv\Scripts\activate          # Windows; use source .venv/bin/activate on macOS/Linux
 pip install -r requirements.txt
-```
-
-Create a `.env` file from `.env.template`:
-
-```bash
-NEBIUS_API_KEY=your_nebius_api_key
-NEBIUS_BASE_URL=https://api.tokenfactory.nebius.com/v1/
-NEBIUS_MODEL=openai/gpt-oss-120b
-OLOSTEP_API_KEY=your_olostep_api_key
-REFLEX_SECRET_KEY=any_long_random_hex_string
-```
-
-> This fork (LaunchCheck PK) uses Nebius Token Factory (OpenAI-compatible) instead of OpenAI.
-> No OpenAI key is needed. See `NOTICE` for attribution to the original project.
-
-## Run the Reflex app
-
-```bash
+copy .env.template .env         # then fill in your keys; never commit .env
 reflex run
 ```
 
-Then open the local URL printed by Reflex, usually:
+Open http://localhost:3000. Keys needed: `NEBIUS_API_KEY` (Nebius Token Factory) and `OLOSTEP_API_KEY`. `REFLEX_SECRET_KEY` is any random string so browser sessions survive restarts.
 
-```text
-http://localhost:3000
+Run the tests (no keys or network needed): `python -m pytest tests -q`
+
+## Project layout
+
+```
+app/app.py, app/state.py        Reflex chat UI and state
+app/launchcheck/intake.py       one-message form + follow-up questions (no AI)
+app/launchcheck/fees.py         loads data/fees.json (official fee numbers with sources)
+app/launchcheck/market.py       Olostep scrape of the Daraz search page, parsed by code
+app/launchcheck/risks.py        Olostep Reddit search + verbatim-quote check
+app/launchcheck/calc.py         the calculator and verdict
+app/launchcheck/report.py       report builder, link guard, escaping
+app/launchcheck/pipeline.py     runs the steps in a fixed order
+data/fees.json                  fee table with source URL and status per number
+tests/                          unit tests, including injection and hallucination guards
 ```
 
-## App Structure
+## Credits
 
-The app files live in `app/`:
-
-| File | Purpose |
-|---|---|
-| `app/app.py` | Reflex UI components and page registration only. |
-| `app/state.py` | Reflex state, event handlers, progress logging, stop/reset behavior, and downloads. |
-| `app/research_assistant.py` | OpenAI Agents SDK workflow with Manager, Judge, Analyst, and Olostep tools. |
-| `app/report_formatting.py` | Markdown cleanup, browser HTML rendering, link behavior, and report CSS. |
-| `app/pdf_export.py` | ReportLab-based PDF generation with headings, bullets, links, and Markdown table support. |
-
-## Features
-
-- **Multi-agent workflow**: Manager, Judge, and Analyst agents collaborate while the manager directly controls Olostep retrieval tools.
-- **Live progress logs**: Watch each agent step in real time.
-- **Styled Markdown report**: Headings, bullets, tables, code blocks, and more render properly in the browser.
-- **Download report**: Export the full report as a formatted PDF using ReportLab.
-- **Deep retrieval path**: If early evidence is weak, the manager runs targeted searches and scrapes at least the top 3 relevant pages.
+Started from the open-source [Multi-Agent Research Assistant](https://github.com/kingabzpro/Multi-Agent-Research-Assistant) guide by Abid Ali Awan (Apache 2.0), which provided the Reflex + Olostep + agents starting point. The LaunchCheck intake, evidence engine, calculator, report and source guards are new. See `NOTICE`.
