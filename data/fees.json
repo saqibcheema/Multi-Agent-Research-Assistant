@@ -1,0 +1,150 @@
+{
+  "meta": {
+    "checked_on": "2026-12-13",
+    "currency": "PKR",
+    "marketplace": "Daraz Pakistan",
+    "note": "status 'verified_official' = read from the official Daraz page by an Olostep scrape on checked_on. 'recorded_unverified_today' = recorded from an earlier official-PDF test, NOT re-checked today. 'unverified' = no official source found; the seller must supply it."
+  },
+  "sources": {
+    "policy": {
+      "title": "Daraz University: Payment Policy",
+      "url": "https://university.daraz.pk/course/learn?id=42567"
+    },
+    "commission_page": {
+      "title": "Daraz University: Marketplace Commission Structure",
+      "url": "https://university.daraz.pk/course/learn?id=42462"
+    },
+    "agreement": {
+      "title": "Daraz Marketplace Agreement",
+      "url": "https://pages.daraz.pk/wow/i/pk/help/marketplace-agreement?hybrid=1"
+    }
+  },
+  "payment_fee_pct": {
+    "value": 2.25,
+    "applies_to": "order value, on delivered orders",
+    "source": "policy",
+    "status": "verified_official"
+  },
+  "handling_fee": {
+    "per": "item (fee for the price bracket x number of items)",
+    "brackets": [
+      {
+        "up_to": 500,
+        "fee": 10
+      },
+      {
+        "up_to": 1000,
+        "fee": 15
+      },
+      {
+        "up_to": 2000,
+        "fee": 20
+      },
+      {
+        "up_to": null,
+        "fee": 60
+      }
+    ],
+    "boundary_note": "The policy lists 0-500, 501-1000, 1000-2000, 2001+, so exactly Rs 1,000 sits in two rows (15 and 20). We use the higher fee (20) for exactly Rs 1,000 to stay conservative. Prices between 2000 and 2001 are charged as 2001+ (60).",
+    "source": "policy",
+    "status": "verified_official",
+    "ambiguous_price": 1000
+  },
+  "penalties": {
+    "items": [
+      {
+        "kpi": "Seller cancellation",
+        "pct_of_item_value": 30,
+        "cap_per_order": 500,
+        "exempt_if": "Seller cancellation rate below 1% in the last 90 days"
+      },
+      {
+        "kpi": "Not processed within SLA",
+        "pct_of_item_value": 1,
+        "cap_per_order": 500,
+        "exempt_if": "Processed within SLA above 90% in the last 90 days"
+      },
+      {
+        "kpi": "Quality return (seller fault)",
+        "pct_of_item_value": 30,
+        "cap_per_order": 500,
+        "exempt_if": "Seller quality return rate below 1% and product not flagged in the quality score"
+      }
+    ],
+    "total_cap_pct_of_payout": 30,
+    "source": "policy",
+    "status": "verified_official"
+  },
+  "pickup_fee": {
+    "optional": true,
+    "applies_when": "seller uses Daraz pickup in cities with DEX coverage",
+    "per_package_non_bulky": 30,
+    "per_package_bulky_8kg_and_over": 120,
+    "source": "policy",
+    "status": "verified_official"
+  },
+  "commission": {
+    "basis": "A percentage of the listed price, including all applicable taxes, charged on each delivered item.",
+    "basis_source": "agreement",
+    "basis_status": "verified_official",
+    "rates_source": "commission_page",
+    "rates_status": "recorded_unverified_today",
+    "rates_effective_from": "2026-06-01",
+    "rates_note": "Recorded from the official 'PK Commission Rates - May 2026' PDF in an earlier test. The PDF's direct URL could not be re-fetched on checked_on, so these were NOT re-verified today. Rates differ by sub-category; show the candidates and ask the seller to confirm theirs.",
+    "rates": [
+      {
+        "category": "Fashion",
+        "pct": 18.5,
+        "keywords": [
+          "fashion",
+          "clothing",
+          "shoes",
+          "footwear",
+          "men",
+          "women"
+        ]
+      },
+      {
+        "category": "Bags and Travel",
+        "pct": 17,
+        "keywords": [
+          "bag",
+          "wallet",
+          "travel",
+          "luggage",
+          "backpack",
+          "purse"
+        ]
+      },
+      {
+        "category": "Watches, Sunglasses and Jewellery",
+        "pct": 20,
+        "keywords": [
+          "watch",
+          "sunglass",
+          "jewel",
+          "ring",
+          "necklace"
+        ]
+      },
+      {
+        "category": "Health and Beauty",
+        "pct": 14.44,
+        "keywords": [
+          "beauty",
+          "health",
+          "skin",
+          "makeup",
+          "cosmetic",
+          "perfume"
+        ]
+      }
+    ]
+  },
+  "taxes": {
+    "vat_on_daraz_fees_pct": null,
+    "withholding_tax_pct": null,
+    "status": "unverified",
+    "note": "The Marketplace Agreement says the seller is responsible for sales tax and Daraz may withhold taxes required by law, but gives no rate. Secondary guides mention 16% VAT on Daraz fees and 4-9% withholding depending on filer status; they disagree, so we do not use them. Tax lines are seller input or labelled scenarios. This is not tax advice."
+  }
+}
