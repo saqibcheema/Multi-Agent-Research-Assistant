@@ -80,10 +80,15 @@ pip install -r requirements.txt
 Create a `.env` file from `.env.template`:
 
 ```bash
-OPENAI_API_KEY=your_openai_api_key
+NEBIUS_API_KEY=your_nebius_api_key
+NEBIUS_BASE_URL=https://api.tokenfactory.nebius.com/v1/
+NEBIUS_MODEL=openai/gpt-oss-120b
 OLOSTEP_API_KEY=your_olostep_api_key
-OPENAI_MODEL=gpt-5.4-mini
+REFLEX_SECRET_KEY=any_long_random_hex_string
 ```
+
+> This fork (LaunchCheck PK) uses Nebius Token Factory (OpenAI-compatible) instead of OpenAI.
+> No OpenAI key is needed. See `NOTICE` for attribution to the original project.
 
 ## Run the Reflex app
 

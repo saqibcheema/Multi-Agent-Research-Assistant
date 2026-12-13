@@ -5,6 +5,7 @@ import time
 
 import reflex as rx
 
+from .launchcheck import intake
 from .pdf_export import markdown_to_pdf_bytes
 from .report_formatting import markdown_to_html, plain_markdown
 from .research_assistant import run_research_assistant
@@ -23,6 +24,7 @@ class State(rx.State):
     text (plain text or Markdown), html (rendered Markdown for assistant)."""
 
     messages: list[dict[str, str]] = []
+    interview: dict = {}  # intake session; empty until the first message
     query: str = ""
     logs: list[str] = []
     is_running: bool = False
@@ -48,6 +50,7 @@ class State(rx.State):
         self._cancel_active_task()
         self.active_run_id += 1
         self.messages = []
+        self.interview = {}
         self.query = ""
         self.logs = []
         self.is_running = False
@@ -67,7 +70,24 @@ class State(rx.State):
 
     def use_suggestion(self, text: str):
         self.query = text
-        return State.run_report
+        return State.send_message
+
+    def send_message(self):
+        """Feature 2: every message goes to the intake interviewer (plain code, no AI)."""
+        text = self.query.strip()
+        if not text:
+            return
+        self.messages.append({"role": "user", "text": text, "html": ""})
+        self.query = ""
+        if not self.interview:
+            self.interview = intake.new_session()
+            reply = intake.greeting()
+        else:
+            self.interview, reply = intake.step(self.interview, text)
+        self.messages.append(
+            {"role": "assistant_text", "text": reply, "html": markdown_to_html(reply)}
+        )
+        return rx.call_script(SCROLL_TO_BOTTOM)
 
     async def _log(self, message: str) -> None:
         async with self:
@@ -79,7 +99,7 @@ class State(rx.State):
 
     def handle_key_down(self, key: str):
         if key == "Enter":
-            return State.run_report
+            return State.send_message
 
     @rx.event(background=True)
     async def run_report(self):

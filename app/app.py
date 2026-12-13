@@ -13,9 +13,7 @@ BORDER = "#e5e7eb"
 ACCENT = "#0f766e"
 
 SUGGESTIONS = [
-    "What fees does a Daraz seller pay on each delivered order?",
-    "What do sellers say about Cash on Delivery risks in Pakistan?",
-    "How crowded is the men's leather wallet market on Daraz?",
+    "Check if my product is worth launching on Daraz",
 ]
 
 
@@ -85,6 +83,22 @@ def assistant_bubble(msg: rx.Var) -> rx.Component:
     )
 
 
+def assistant_text_bubble(msg: rx.Var) -> rx.Component:
+    """A normal assistant chat message (questions, summaries). No download buttons."""
+    return rx.hstack(
+        avatar("LC", ACCENT),
+        rx.html(
+            '<div class="md-report" style="padding:0">' + msg["html"] + "</div>",
+            flex="1",
+            min_width="0",
+            overflow_x="auto",
+        ),
+        align="start",
+        spacing="3",
+        width="100%",
+    )
+
+
 def error_bubble(msg: rx.Var) -> rx.Component:
     return rx.callout(msg["text"], icon="triangle_alert", color_scheme="red", width="100%")
 
@@ -94,6 +108,7 @@ def message_view(msg: rx.Var) -> rx.Component:
         msg["role"],
         ("user", user_bubble(msg)),
         ("assistant", assistant_bubble(msg)),
+        ("assistant_text", assistant_text_bubble(msg)),
         error_bubble(msg),
     )
 
@@ -132,7 +147,7 @@ def empty_state() -> rx.Component:
     return rx.vstack(
         rx.heading("What do you want to check?", size="7", weight="medium", color=INK),
         rx.text(
-            "Ask about selling on Daraz. I research live sources and show where each fact comes from.",
+            "Tell me about your product. I'll ask a few questions, then research live sources and show where each fact comes from.",
             color=MUTED,
             size="3",
             text_align="center",
@@ -194,7 +209,7 @@ def composer() -> rx.Component:
                 ),
                 rx.button(
                     rx.icon("arrow-up", size=18),
-                    on_click=State.run_report,
+                    on_click=State.send_message,
                     aria_label="Send",
                     border_radius="999px",
                     background="#111111",
