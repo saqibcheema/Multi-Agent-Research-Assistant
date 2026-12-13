@@ -310,6 +310,10 @@ def step(session: dict, text: str) -> tuple[dict, str]:
     s = copy.deepcopy(session)
     text = (text or "").strip()
     phase = s["phase"]
+    if phase == "form":
+        return _form(s, text)
+    if phase == "missing":
+        return _missing(s, text)
     if phase == "asking":
         return _asking(s, text)
     if phase == "recheck":
@@ -319,6 +323,154 @@ def step(session: dict, text: str) -> tuple[dict, str]:
     if phase == "confirm":
         return _confirm(s, text)
     return s, "Your inputs are saved. Press **New chat** to start over. The live research step comes next in the build."
+
+
+# ---------------------------------------------------------------------------
+# One-message form: show every item up front, parse one reply, then ask ONLY about what is missing.
+# ---------------------------------------------------------------------------
+
+_LABEL_ALIASES = (  # order matters: more specific words first ("shipping cost" is shipping, not cost)
+    ("min_margin", r"margin|minimum"),
+    ("packaging", r"packag|packing"),
+    ("shipping", r"shipping|courier|delivery"),
+    ("ads", r"\bads?\b|advert|budget"),
+    ("return_rate", r"return|refund"),
+    ("tax", r"\btax|filer"),
+    ("payment_mode", r"payment|\bcod\b|prepaid"),
+    ("quantity", r"batch|quantity|qty|pieces|stock"),
+    ("price", r"price|selling"),
+    ("cost", r"cost"),
+    ("category", r"categor"),
+    ("channel", r"where|channel|platform|\bsell"),
+    ("product", r"product|item"),
+)
+_FORM_LINE_RE = re.compile(r"^\s*(?:(\d{1,2})\s*[.)]\s*)?(?:([^:=]{1,60}?)\s*[:=]\s*)?(.*?)\s*$")
+
+FORM_TEMPLATE = (
+    "1. Product: \n"
+    "2. Where you sell (Daraz): \n"
+    "3. Daraz category: \n"
+    "4. Cost per piece (Rs): \n"
+    "5. First batch size (pieces): \n"
+    "6. Selling price (Rs): \n"
+    "7. Payment (COD / prepaid / mixed): \n"
+    "8. Packaging cost per order (Rs): \n"
+    "9. Shipping cost per order (Rs): \n"
+    "10. Total ad budget (Rs): \n"
+    "11. Your minimum margin (%): \n"
+    "12. Expected return rate (%): \n"
+    "13. Tax status (filer / non-filer): "
+)
+
+
+def new_form_session() -> dict:
+    return {"phase": "form", "idx": 0, "queue": [], "edit": None, "values": {}, "form": True}
+
+
+def form_greeting() -> str:
+    return (
+        "Hi! I'm **LaunchCheck**. I will check what you would **really keep** per piece after Daraz fees, "
+        "returns and Cash on Delivery problems.\n\n"
+        "To save your time, I have put **all 13 things I need** in the box below. "
+        "Type your answer after each colon and send it **in one message** (Shift+Enter makes a new line).\n\n"
+        "- Not sure about something? Write **don't know** or leave the line empty. I will only ask again about what is missing, one at a time.\n"
+        "- A range is fine (for example **500 to 700**). I will use the average and mark it as your estimate.\n"
+        "- I will **never fill in a number for you silently**."
+    )
+
+
+def _field_for_line(num: str | None, label: str | None) -> Field | None:
+    if label:
+        low = label.lower()
+        for key, pat in _LABEL_ALIASES:
+            if re.search(pat, low):
+                return FIELD_BY_KEY[key]
+    if num and 1 <= int(num) <= len(FIELDS):
+        return FIELDS[int(num) - 1]
+    return None
+
+
+def parse_form(text: str) -> tuple[dict[str, str], list[str]]:
+    """Split one message into {field key: raw answer}. Second value: lines that could not be matched to an item."""
+    found: dict[str, str] = {}
+    ignored: list[str] = []
+    for raw in re.split(r"[\r\n;]+", text or ""):
+        if not raw.strip():
+            continue
+        m = _FORM_LINE_RE.match(raw)
+        num, label, value = m.group(1), m.group(2), m.group(3)
+        f = _field_for_line(num, label)
+        if f is None:
+            ignored.append(raw.strip())
+        elif value:
+            found[f.key] = value
+    return found, ignored
+
+
+def _form(s: dict, text: str) -> tuple[dict, str]:
+    found, ignored = parse_form(text)
+    if not found and not ignored:
+        return s, "I did not see any answers. Please fill in the list and send it in one message:\n\n```\n" + FORM_TEMPLATE + "\n```"
+    if not found:
+        return s, ("I could not match your message to the items. Please keep each answer on its own line, "
+                   "starting with its number or name:\n\n```\n" + FORM_TEMPLATE + "\n```")
+    notes: list[str] = []
+    issues: dict[str, str] = {}
+    for f in FIELDS:
+        if f.key not in found:
+            _set(s, f.key, None, "unknown")  # not given yet: asked below, assumed (if allowed), or left unknown
+            continue
+        p = parse_answer(f, found[f.key])
+        if p.kind == "invalid":
+            issues[f.key] = p.message
+            _set(s, f.key, None, "unknown")
+        elif p.kind == "unknown":
+            _set(s, f.key, None, "unknown")
+        else:
+            _set(s, f.key, p.value, "estimate" if p.estimate else "given")
+            if p.note:
+                notes.append(f"{f.label}: {p.note}")
+    # ask only about items that are absent or unreadable (assumption fields that are simply absent get a labelled assumption)
+    s["queue"] = [f.key for f in FIELDS
+                  if f.key in issues or (f.key not in found and f.key not in ASSUMPTIONS)]
+    s["issues"] = issues
+    head = f"Thanks, I read **{len(found) - len(issues)} of {len(FIELDS)}** items."
+    if notes:
+        head += "\n\n" + "\n".join(f"- {n}" for n in notes)
+    if ignored:
+        head += "\n\nI could not use these lines: " + "; ".join(f"`{i[:40]}`" for i in ignored[:4])
+    if not s["queue"]:
+        return _begin_recheck(s, head + "\n\n", only_hard=True)
+    s["phase"] = "missing"
+    names = ", ".join(FIELD_BY_KEY[k].label for k in s["queue"])
+    return s, f"{head}\n\nI still need: **{names}**. I will ask one at a time.\n\n" + _missing_question(s)
+
+
+def _missing_question(s: dict) -> str:
+    key = s["queue"][0]
+    f = FIELD_BY_KEY[key]
+    problem = s.get("issues", {}).get(key)
+    pre = f"{problem}\n\n" if problem else ""
+    return pre + f"**{f.label}**: {f.question}\n\n_({f.hint or 'A rough answer is fine.'} Say **don't know** if you are unsure.)_"
+
+
+def _missing(s: dict, text: str) -> tuple[dict, str]:
+    key = s["queue"][0]
+    f = FIELD_BY_KEY[key]
+    p = parse_answer(f, text)
+    if p.kind == "invalid":
+        return s, f"{p.message}\n\n" + _missing_question({**s, "issues": {}})
+    s.get("issues", {}).pop(key, None)
+    if p.kind == "unknown":
+        _set(s, key, None, "unknown")
+        prefix = "No problem.\n\n"
+    else:
+        _set(s, key, p.value, "estimate" if p.estimate else "given")
+        prefix = f"{p.note}\n\n" if p.note else ""
+    s["queue"].pop(0)
+    if s["queue"]:
+        return s, prefix + _missing_question(s)
+    return _begin_recheck(s, prefix, only_hard=True)
 
 
 def _asking(s: dict, text: str) -> tuple[dict, str]:
@@ -339,15 +491,18 @@ def _asking(s: dict, text: str) -> tuple[dict, str]:
     return _begin_recheck(s, prefix)
 
 
-def _begin_recheck(s: dict, prefix: str) -> tuple[dict, str]:
+def _begin_recheck(s: dict, prefix: str, only_hard: bool = False) -> tuple[dict, str]:
     for key, (value, _why) in ASSUMPTIONS.items():
         if s["values"].get(key, {}).get("status") == "unknown":
             _set(s, key, value, "assumed")
-    s["queue"] = [f.key for f in FIELDS if s["values"].get(f.key, {}).get("status") == "unknown"]
+    s["queue"] = [f.key for f in FIELDS
+                  if s["values"].get(f.key, {}).get("status") == "unknown" and (f.hard or not only_hard)]
     if not s["queue"]:
         return _begin_confirm(s, prefix)
     s["phase"] = "recheck"
-    return s, prefix + "That's all the questions. A few were unknown, so let me ask once more.\n\n" + _recheck_question(s)
+    intro = ("I still need " + ("these" if len(s["queue"]) > 1 else "this") + " to do the calculation, so let me ask once more.\n\n") \
+        if only_hard else "That's all the questions. A few were unknown, so let me ask once more.\n\n"
+    return s, prefix + intro + _recheck_question(s)
 
 
 def _recheck_question(s: dict) -> str:
@@ -419,8 +574,8 @@ def _confirm(s: dict, text: str) -> tuple[dict, str]:
     if _YES_RE.fullmatch(text.strip()):
         s["phase"] = "done"
         return s, (
-            "Inputs saved. Next I will research the live Daraz market, the fee rules and what sellers report, "
-            "then show what you would really keep.\n\n_(That research step is the next feature in the build.)_"
+            "Inputs saved. Now I am reading live Daraz prices and seller discussions with Olostep, then I will "
+            "calculate what you would really keep. This takes about a minute."
         )
     return s, "Please reply **yes** to continue, or **edit 4** (any item number) to change one."
 

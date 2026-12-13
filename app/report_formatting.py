@@ -30,6 +30,8 @@ MARKDOWN_CSS = """
   .md-report th { background: #f8fafc; font-weight: 600; color: #1e293b; }
   .md-report hr { border: none; border-top: 1px solid #e5e7eb; margin: 1.2rem 0; }
   .md-report a { color: #2563eb; text-decoration: underline; }
+  .md-report a.src-btn { display: inline-block; text-decoration: none; background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; border-radius: 999px; padding: 0 0.6rem; margin: 0 0.1rem; font-size: 0.8rem; line-height: 1.6; white-space: nowrap; }
+  .md-report a.src-btn:hover { background: #dbeafe; border-color: #93c5fd; }
 </style>
 """
 
@@ -65,6 +67,11 @@ class NewTabLinksTreeprocessor(Treeprocessor):
         for element in root.iter("a"):
             element.set("target", "_blank")
             element.set("rel", "noopener noreferrer")
+            href = element.get("href", "")
+            if href.startswith(("http://", "https://")):
+                # source button: short label on the page, full URL on hover (title)
+                element.set("class", "src-btn")
+                element.set("title", href)
         return root
 
 

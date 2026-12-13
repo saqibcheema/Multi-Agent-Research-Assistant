@@ -183,17 +183,22 @@ def empty_state() -> rx.Component:
 def composer() -> rx.Component:
     return rx.box(
         rx.hstack(
-            rx.input(
+            rx.text_area(
                 value=State.query,
                 on_change=State.set_query,
-                on_key_down=State.handle_key_down,
+                id="composer-input",
                 placeholder="Message LaunchCheck...",
+                rows="1",
                 variant="soft",
                 size="3",
                 flex="1",
                 min_width="0",
+                max_height="40vh",
                 background="transparent",
                 box_shadow="none",
+                resize="none",
+                outline="none",
+                _focus={"outline": "none", "box_shadow": "none"},
                 disabled=State.is_running,
             ),
             rx.cond(
@@ -210,6 +215,7 @@ def composer() -> rx.Component:
                 rx.button(
                     rx.icon("arrow-up", size=18),
                     on_click=State.send_message,
+                    id="send-btn",
                     aria_label="Send",
                     border_radius="999px",
                     background="#111111",
@@ -217,11 +223,11 @@ def composer() -> rx.Component:
                     cursor="pointer",
                 ),
             ),
-            align="center",
+            align="end",
             spacing="2",
             padding="0.45rem 0.55rem 0.45rem 1rem",
             border=f"1px solid {BORDER}",
-            border_radius="999px",
+            border_radius="1.6rem",
             background="white",
             box_shadow="0 6px 24px rgba(16, 24, 40, 0.08)",
             width="100%",
@@ -305,5 +311,28 @@ def index() -> rx.Component:
     )
 
 
-app = rx.App()
+# The HTML sanitiser strips target="_blank", so source buttons are opened in a new tab by this handler.
+OPEN_SOURCES_IN_NEW_TAB = """
+// Composer: Enter sends, Shift+Enter adds a new line, and the box grows with its text.
+document.addEventListener('keydown', function (e) {
+  var t = e.target;
+  if (t && t.id === 'composer-input' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    var b = document.getElementById('send-btn');
+    if (b) b.click();
+  }
+});
+document.addEventListener('input', function (e) {
+  var t = e.target;
+  if (t && t.id === 'composer-input') { t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, window.innerHeight * 0.4) + 'px'; }
+});
+document.addEventListener('click', function (e) {
+  var a = e.target.closest && e.target.closest('a.src-btn');
+  if (!a) return;
+  e.preventDefault();
+  window.open(a.href, '_blank', 'noopener,noreferrer');
+});
+"""
+
+app = rx.App(head_components=[rx.script(OPEN_SOURCES_IN_NEW_TAB)])
 app.add_page(index, route="/", title="LaunchCheck PK")

@@ -88,3 +88,13 @@ def test_no_posts_found_is_reported_not_invented(tmp_path, monkeypatch):
     monkeypatch.setattr(risks, "CACHE_DIR", tmp_path)
     out = risks.scan_risks(search=lambda q: [], llm=lambda s, u: pytest.fail("no posts, no AI call"), queries=("q",))
     assert out["findings"] == [] and any("Not found" in n for n in out["notes"])
+
+
+def test_verify_drops_quotes_that_look_like_statistics():
+    q = "Almost one in three parcels comes back because the buyer refuses"
+    src = [risks.Source(1, "https://reddit.com/r/x/1", "t", None, "A post: " + q + ". Also 30% return rate is common here.")]
+    raw = json.dumps({"findings": [
+        {"source_id": 1, "category": "cod", "about_pakistan": "yes", "quote": q},
+        {"source_id": 1, "category": "cod", "about_pakistan": "yes", "quote": "Also 30% return rate is common here."}]})
+    kept, dropped = risks.verify_findings(raw, src)
+    assert [k.quote for k in kept] == [q] and dropped == 1

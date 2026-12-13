@@ -57,6 +57,11 @@ class RiskFinding:
         return CATEGORIES[self.category]
 
 
+def has_statistic(quote: str) -> bool:
+    """A quote with a percentage reads like a return-rate statistic. We never present those, only plain statements."""
+    return bool(re.search(r"\d\s*%|percent|per cent", quote, re.I))
+
+
 def _norm_url(url: str) -> str:
     return re.sub(r"^https?://(www\.)?", "", url).rstrip("/").lower()
 
@@ -170,6 +175,7 @@ def verify_findings(raw: str, sources: list[Source]) -> tuple[list[RiskFinding],
             and MIN_QUOTE <= len(quote) <= MAX_QUOTE
             and nq in _norm_text(src.text)
             and nq not in seen_quotes
+            and not has_statistic(quote)
         )
         if not ok:
             dropped += 1
