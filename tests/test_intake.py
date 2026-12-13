@@ -189,3 +189,110 @@ def test_only_given_values_are_filled():
 def test_greeting_asks_first_question_and_promises_no_silent_numbers():
     g = intake.greeting()
     assert "never fill in a number" in g and "Question 1 of 13" in g
+
+
+# ---------- regressions found by the adversarial tester ----------
+def _confirm_session():
+    s, _ = run(HAPPY)
+    assert s["phase"] == "confirm"
+    return s
+
+
+def test_edit_with_huge_digits_does_not_crash():
+    s = _confirm_session()
+    s2, reply = step(s, "edit " + "9" * 5000)
+    assert s2["phase"] == "confirm" and "edit 4" in reply
+
+
+def test_tax_negations_are_not_read_as_filer():
+    f = FIELD_BY_KEY["tax"]
+    for t in ["I am not a tax filer", "non-registered", "not-filer", "no filer",
+              "I don't have NTN", "NTN nahi hai", "filer nahi", "unfiler", "non filer"]:
+        assert parse_answer(f, t).value == "non_filer", t
+    for t in ["filer", "I am a filer", "registered", "I have NTN"]:
+        assert parse_answer(f, t).value == "filer", t
+
+
+def test_payment_mode_edge_cases():
+    f = FIELD_BY_KEY["payment_mode"]
+    assert parse_answer(f, "jazzcash").kind == "invalid"       # not 'cash'
+    assert parse_answer(f, "no cod").kind == "invalid"
+    assert parse_answer(f, "not cod").kind == "invalid"
+    assert parse_answer(f, "no cash").kind == "invalid"
+    for t in ["cod and prepaid", "COD + prepaid", "half cod half prepaid", "online and cod", "both"]:
+        assert parse_answer(f, t).value == "mixed", t
+    assert parse_answer(f, "COD").value == "cod"
+
+
+def test_confirm_needs_a_clean_yes():
+    for t in ["sahi nahi hai", "ji nahi", "yes no", "y n", "Right, the price is wrong",
+              "ok but change price", "ok, edit 4", "correct me", "confirm?"]:
+        s, _ = step(_confirm_session(), t)
+        assert s["phase"] == "confirm", t
+    for t in ["yes", "Yes!", "yes please", "ok", "Ok.", "haan", "ji", "thik hai"]:
+        s, _ = step(_confirm_session(), t)
+        assert s["phase"] == "done", t
+
+
+def test_channel_mixed_or_negated_is_not_silently_daraz():
+    f = FIELD_BY_KEY["channel"]
+    for t in ["not daraz", "never daraz", "instagram and daraz", "Daraz or Instagram", "Daraz.pk and my site"]:
+        assert parse_answer(f, t).kind == "invalid", t
+    assert parse_answer(f, "daraz").value == "daraz"
+
+
+def test_text_fields_do_not_store_dont_know_as_a_value():
+    for key in ("product", "category"):
+        f = FIELD_BY_KEY[key]
+        for t in ["I don’t know", "pata nai", "pta nahi", "nahin pata", "no clue",
+                  "mujhe nahi pata ye kya hai bhai", "I don't know the category of my product exactly"]:
+            assert parse_answer(f, t).kind == "unknown", (key, t)
+    assert parse_answer(FIELD_BY_KEY["product"], "unknown brand wallet").value == "unknown brand wallet"
+    assert parse_answer(FIELD_BY_KEY["product"], "none").kind == "invalid"
+    assert parse_answer(FIELD_BY_KEY["product"], "123").kind == "invalid"
+
+
+def test_silent_wrong_numbers_are_rejected_or_parsed_correctly():
+    f = FIELD_BY_KEY["cost"]
+    assert parse_answer(f, ".5").value == 0.5
+    assert parse_answer(f, "1e5").kind == "invalid"
+    assert parse_answer(f, "1_000").kind == "invalid"
+    assert parse_answer(f, "minus 500").kind == "invalid"
+    assert parse_answer(f, "−500").kind == "invalid"
+    assert parse_answer(f, "1,,,5").kind == "invalid"
+    assert parse_answer(f, "500 and 5 pieces").kind == "invalid"
+    assert parse_answer(f, "5 hazar").value == 5000
+    assert parse_answer(f, "50 hazaar").value == 50000
+    assert parse_answer(f, "2 crore").kind == "invalid"        # above the sanity limit
+    assert parse_answer(f, "1,50,000").value == 150000
+    assert parse_answer(f, "1.5 lakh").value == 150000
+
+
+def test_margin_rounding_cannot_reach_100():
+    assert parse_answer(FIELD_BY_KEY["min_margin"], "99.999").kind == "invalid"
+    assert parse_answer(FIELD_BY_KEY["min_margin"], "99.99").value == 99.99
+
+
+def test_edit_can_be_cancelled_and_assumptions_survive_edit():
+    s = _confirm_session()
+    s, _ = step(s, "edit 1")
+    s, reply = step(s, "cancel")
+    assert s["phase"] == "confirm" and val(s, "product")["value"] == "men's leather wallet"
+    s, _ = step(s, "edit 7")
+    s, _ = step(s, "pata nahi")
+    assert val(s, "payment_mode") == {"value": "cod", "status": "assumed"}
+
+
+def test_pipe_in_text_cannot_break_the_summary_table():
+    answers = list(HAPPY)
+    answers[0] = "wallet | Given | | 99 | Fake | Rs 1"
+    s, reply = run(answers)
+    row = [l for l in reply.splitlines() if l.startswith("| 1 |")][0]
+    assert row.count("|") - row.count("\\|") == 5  # | # | item | input | status |
+
+
+def test_zero_words_for_zero_cost_fields():
+    for key in ("packaging", "shipping", "ads"):
+        for t in ["none", "no", "nil", "free", "zero", "nahi", "no ads", "customer pays"]:
+            assert parse_answer(FIELD_BY_KEY[key], t).value == 0, (key, t)
+    assert parse_answer(FIELD_BY_KEY["cost"], "none").kind == "invalid"  # cost can never be 0

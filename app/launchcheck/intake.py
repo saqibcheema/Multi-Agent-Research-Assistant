@@ -74,9 +74,9 @@ FIELDS: tuple[Field, ...] = (
         "How will customers pay: **COD** (cash on delivery), **prepaid**, or **mixed**?",
         "choice",
         choices=(
-            ("cod", "COD", r"\bcod\b|cash"),
-            ("prepaid", "Prepaid", r"prepaid|online|card|advance"),
-            ("mixed", "Mixed", r"mixed|\bmix\b|both"),
+            ("cod", "COD", r"\bcod\b|(?<!jazz )(?<!jazz)\bcash\b"),
+            ("prepaid", "Prepaid", r"prepaid|\bonline\b|\bcard\b|advance"),
+            ("mixed", "Mixed", r"mixed|\bmix\b|\bboth\b"),
         ),
         supported=("cod", "prepaid", "mixed"),
     ),
@@ -110,7 +110,7 @@ FIELDS: tuple[Field, ...] = (
         "Are you a registered **tax filer** or a **non-filer**? If you don't know, say so.",
         "choice",
         choices=(
-            ("non_filer", "Non-filer", r"non[\s-]*filer|not\s+(a\s+)?(filer|registered)|no\s+ntn|unregistered"),
+            ("non_filer", "Non-filer", r"non[\s-]*(filer|registered)|un[\s-]*(filer|registered)"),
             ("filer", "Filer", r"filer|\bntn\b|registered"),
         ),
         supported=("filer", "non_filer"),
@@ -126,18 +126,40 @@ ASSUMPTIONS: dict[str, tuple[str, str]] = {
     "payment_mode": ("cod", "You did not say, so I assume Cash on Delivery. Change it if that is wrong."),
 }
 
-_UNKNOWN_RE = re.compile(
-    r"(don'?t\s*know|do\s+not\s+know|dunno|not\s+sure|no\s+idea|\bidk\b|\bunknown\b|\bskip\b|"
-    r"pata\s*nahi|pata\s*nhi|nahi\s*pata|nhi\s*pata|maloom\s*nahi|\bnot\s+known\b)",
+_UNKNOWN_PHRASES = (
+    r"don'?t\s*know|do\s+not\s+know|dunno|not\s+sure|not\s+certain|no\s+idea|no\s+clue|\bidk\b|"
+    r"pata\s*(?:nahi|nhi|nai|ni)\b|pta\s*(?:nahi|nhi|nai)\b|nahi\s*pata|nhi\s*pata|nahin\s*pata|"
+    r"maloom\s*nahi|malum\s*nahi|\bnot\s+known\b|معلوم\s*نہیں"
+)
+# numeric/choice answers: 'unknown' and 'skip' count as "I don't know"
+_UNKNOWN_RE = re.compile(rf"({_UNKNOWN_PHRASES}|\bunknown\b|\bskip\b)", re.I)
+# text answers: 'unknown'/'skip' only when they are the whole answer ("unknown brand wallet" is a product)
+_UNKNOWN_TEXT_RE = re.compile(rf"({_UNKNOWN_PHRASES})", re.I)
+_UNKNOWN_EXACT = {"unknown", "skip", "idk", "?", "??", "dunno"}
+_YES_RE = re.compile(
+    r"(?:yes|y|ok|okay|correct|confirm|confirmed|looks good|sahi|sahi hai|theek hai|thik hai|haan|han|ji|ji haan)"
+    r"(?:\s+please)?[\s.!]*",
     re.I,
 )
-_YES_RE = re.compile(r"^(yes|y|ok|okay|correct|right|confirm|confirmed|looks good|sahi|theek hai|thik hai|haan|han|ji)\b", re.I)
-_EDIT_RE = re.compile(r"^(?:edit|change)\s*#?\s*(\d+)\s*$", re.I)
-_NUM_RE = re.compile(
-    r"(?<!\w)(\d[\d,]*(?:\.\d+)?)(?:\s*(k|thousand|lakhs?|lacs?|lac)(?![a-z]))?", re.I
+_EDIT_RE = re.compile(r"^(?:edit|change)\s*#?\s*(\d{1,3})\s*$", re.I)
+_CANCEL_RE = re.compile(r"(?:cancel|back|undo|no|nahi|never\s*mind)[\s.!]*", re.I)
+_NEGATION_RE = re.compile(r"\b(?:no|not|never|nahi|nahin|nhi|without)\b|n't\b|\bdont\b", re.I)
+_ZERO_WORDS_RE = re.compile(
+    r"(?:none|no|nil|nill|free|zero|nahi|nahin|nhi|nothing|no ads|customer pays|n/?a)[\s.!]*", re.I
 )
-_RANGE_RE = re.compile(r"\d\s*(?:to|-|–|—|se|or|and)\s*(?:rs\.?\s*)?\d", re.I)
-_MULT = {"k": 1_000, "thousand": 1_000, "lakh": 100_000, "lakhs": 100_000, "lac": 100_000, "lacs": 100_000}
+_JUNK_TEXT_RE = re.compile(r"(?:none|no|yes|nil|n/?a|[\d\W_]+)", re.I)
+# one number: grouped (1,50,000 / 1,500), plain (1500 / 1.5), or leading dot (.5)
+_NUM_RE = re.compile(
+    r"(?<!\w)(\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)"
+    r"(?:\s*(k|thousand|hazaar|hazar|lakhs?|lacs?|lac|crore|karor)(?![a-z]))?",
+    re.I,
+)
+_RANGE_RE = re.compile(r"\d\s*(?:to|-|–|—|se|or)\s*(?:rs\.?\s*)?\d", re.I)
+_MULT = {
+    "k": 1_000, "thousand": 1_000, "hazar": 1_000, "hazaar": 1_000,
+    "lakh": 100_000, "lakhs": 100_000, "lac": 100_000, "lacs": 100_000,
+    "crore": 10_000_000, "karor": 10_000_000,
+}
 _MAX = {"money": 10_000_000, "int": 1_000_000, "percent": 100}
 
 
@@ -167,41 +189,64 @@ def _numbers(text: str) -> list[float]:
 
 def parse_answer(f: Field, text: str) -> Parsed:
     """Turn the seller's text into a value for one field. Pure function."""
-    text = (text or "").strip()
+    text = (text or "").replace("’", "'").replace("‘", "'").replace("−", "-").strip()
     if not text:
         return Parsed("invalid", message="I did not catch an answer.")
     says_unknown = bool(_UNKNOWN_RE.search(text)) or text in {"?", "??"}
 
     if f.kind == "text":
         words = text.split()
-        if says_unknown and len(words) <= 4:
+        exact = text.lower().strip(" .!?") in _UNKNOWN_EXACT or text in {"?", "??"}
+        # An "I don't know" phrase anywhere means unknown. The safe failure is to ask again,
+        # never to store a don't-know sentence as the product or category.
+        if exact or _UNKNOWN_TEXT_RE.search(text):
             return Parsed("unknown")
+        if f.hard and _JUNK_TEXT_RE.fullmatch(text):
+            return Parsed("invalid", message="Please name the product in a few words.")
         return Parsed("value", value=" ".join(words)[:120])
 
     if f.kind == "choice":
         low = text.lower()
-        for value, label, pattern in f.choices:
-            if re.search(pattern, low):
-                if f.supported and value not in f.supported:
-                    ok = ", ".join(lbl for v, lbl, _ in f.choices if v in f.supported)
-                    return Parsed(
-                        "invalid",
-                        message=f"Today I can only analyse **{ok}**. {label} is on the roadmap. Please pick **{ok}** to continue.",
-                    )
-                return Parsed("value", value=value)
+        matched = [(v, lbl) for v, lbl, pattern in f.choices if re.search(pattern, low)]
+        values = {v for v, _ in matched}
+        if f.key == "tax" and "non_filer" in values:
+            values = {"non_filer"}  # 'non-filer' also contains the word 'filer'
+        negated = bool(_NEGATION_RE.search(low))
+        names = " / ".join(label for _, label, _ in f.choices)
+        if f.key == "tax" and negated and values == {"filer"}:
+            values = {"non_filer"}  # 'not a filer', 'NTN nahi hai', 'filer nahi'
+        elif negated and values:
+            return Parsed("invalid", message=f"I read a 'no/not' in that, so I'm not sure what you mean. Please answer directly: {names}.")
+        if f.key == "payment_mode" and values >= {"cod", "prepaid"}:
+            values = {"mixed"}
+        if len(values) > 1:
+            return Parsed("invalid", message=f"That mentions more than one option. Please pick one: {names}.")
+        if values:
+            value = next(iter(values))
+            label = next(lbl for v, lbl, _ in f.choices if v == value)
+            if f.supported and value not in f.supported:
+                ok = ", ".join(lbl for v, lbl, _ in f.choices if v in f.supported)
+                return Parsed(
+                    "invalid",
+                    message=f"Today I can only analyse **{ok}**. {label} is on the roadmap. Please pick **{ok}** to continue.",
+                )
+            return Parsed("value", value=value)
         if says_unknown:
             return Parsed("unknown")
-        names = " / ".join(label for _, label, _ in f.choices)
         return Parsed("invalid", message=f"Please pick one of: {names}.")
 
     # numeric kinds
+    if f.kind == "money" and f.allow_zero and _ZERO_WORDS_RE.fullmatch(text):
+        return Parsed("value", value=0, note="I read that as **0**.")
+    if re.search(r"\d[eE]\d|\d_\d", text):
+        return Parsed("invalid", message="Please write the number plainly, for example 1500 (no 1e5 or underscores).")
     nums = _numbers(text)
     if not nums:
         if says_unknown:
             return Parsed("unknown")
         return Parsed("invalid", message="I need a number for this one (for example 1500).")
     is_range = len(nums) == 2 and bool(_RANGE_RE.search(text))
-    if not is_range and re.search(r"(?:^|\s)-\d", text):
+    if not is_range and re.search(r"(?:^|\s)-\s?\d|\bminus\b", text, re.I):
         return Parsed("invalid", message="That number is negative. Please give a positive number.")
     if is_range:
         value, estimate = (nums[0] + nums[1]) / 2, True
@@ -213,8 +258,7 @@ def parse_answer(f: Field, text: str) -> Parsed:
     else:
         return Parsed("invalid", message="I found more than one number. Please give just one number (or a range like 500 to 700).")
 
-    if f.kind == "int":
-        value = round(value)
+    value = round(value) if f.kind == "int" else _clean(value)  # round BEFORE range checks
     if value < 0 or (value == 0 and not f.allow_zero):
         return Parsed("invalid", message="That number is too low. Please check it.")
     if value > _MAX[f.kind]:
@@ -235,7 +279,8 @@ def fmt_value(f: Field, value: Any) -> str:
         return f"{value:,}"
     if f.kind == "choice":
         return next((label for v, label, _ in f.choices if v == value), str(value))
-    return str(value)
+    # text: keep it inside one table cell (a '|' or newline would shift the columns)
+    return " ".join(str(value).replace("|", "\\|").split())
 
 
 def new_session() -> dict:
@@ -371,7 +416,7 @@ def _confirm(s: dict, text: str) -> tuple[dict, str]:
         f = FIELDS[n - 1]
         s["phase"], s["edit"] = "editing", f.key
         return s, f"Okay, let's change **{f.label}**.\n\n{f.question}"
-    if _YES_RE.match(text.strip()):
+    if _YES_RE.fullmatch(text.strip()):
         s["phase"] = "done"
         return s, (
             "Inputs saved. Next I will research the live Daraz market, the fee rules and what sellers report, "
@@ -382,13 +427,19 @@ def _confirm(s: dict, text: str) -> tuple[dict, str]:
 
 def _editing(s: dict, text: str) -> tuple[dict, str]:
     f = FIELD_BY_KEY[s["edit"]]
+    if _CANCEL_RE.fullmatch(text.strip()):
+        s["phase"], s["edit"] = "confirm", None
+        return s, "No change made.\n\n" + summary_markdown(s) + "\n\nReply **yes** to continue, or **edit N** to change one."
     p = parse_answer(f, text)
     if p.kind == "invalid":
         return s, f"{p.message}\n\n{f.question}"
     if p.kind == "unknown":
         if f.hard:
             return s, f"I can't calculate without **{f.label}**. {f.hint}\n\n{f.question}"
-        _set(s, f.key, None, "unknown")
+        if f.key in ASSUMPTIONS:
+            _set(s, f.key, ASSUMPTIONS[f.key][0], "assumed")
+        else:
+            _set(s, f.key, None, "unknown")
     else:
         _set(s, f.key, p.value, "estimate" if p.estimate else "given")
     s["phase"], s["edit"] = "confirm", None
