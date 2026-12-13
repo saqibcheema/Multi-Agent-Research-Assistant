@@ -121,3 +121,99 @@ def test_from_intake_maps_and_skips_unknown():
     i = calc.from_intake(vals, [15.0])
     assert i.return_rate is None and i.price == 900 and i.min_margin == 10
     assert calc.from_intake({"price": {"value": 900, "status": "given"}}, [15.0]) is None
+
+
+# ---- Instagram / Facebook / WhatsApp and own website ------------------------------------------
+
+def direct(**kw):
+    d = dict(price=900, cost=300, quantity=100, channel="social", payment_mode="cod", packaging=20, courier=180,
+             cod_fee_pct=4, return_charge=120, delivery_fee=150, ads=5000, return_rate=20, min_margin=10)
+    d.update(kw)
+    return calc.Inputs(**d)
+
+
+def test_social_hand_computed_example():
+    # By hand: gross = 900+150 = 1050, COD fee 4% = 42, A = 1050-42-300-20-180 = 508,
+    # B = 20+180+120 = 320, ads/order = 50 -> per shipped order 0.8*508 - 0.2*320 - 50 = 292.40
+    # -> per delivered piece 365.50, margin 40.61%, ROI 365.5/300 = 121.83%
+    res = calc.evaluate(direct())
+    s = res.headline
+    assert res.status == "ok" and s.commission_pct is None
+    assert s.net_per_piece == 365.5
+    assert s.real_margin == pytest.approx(40.61, abs=0.01) and s.roi == pytest.approx(121.83, abs=0.01)
+    assert s.break_even_return_rate == pytest.approx(55.31, abs=0.01)  # (508-50)/(508+320)
+    assert res.verdict == "BUILD"
+    plus = sum(l.amount for l in s.lines if l.sign == "+")
+    minus = sum(l.amount for l in s.lines if l.sign == "-")
+    assert plus - minus == pytest.approx(365.5)
+    assert any(l.label.startswith("Delivery fee the customer pays") and l.sign == "+" for l in s.lines)
+    assert not any("Daraz" in l.label for l in s.lines)
+
+
+def test_website_prepaid_uses_gateway_fee_and_site_cost():
+    # gateway 3% of 1050 = 31.5, A = 518.5, fixed = (5000+8000)/100 = 130 -> 0.8*518.5-64-130 = 220.8 -> 276.0
+    res = calc.evaluate(direct(channel="website", payment_mode="prepaid", gateway_pct=3, site_cost=8000))
+    assert res.headline.net_per_piece == 276.0
+    assert any("gateway" in l.label.lower() for l in res.headline.lines)
+
+
+def test_mixed_payment_takes_the_higher_fee_and_says_so():
+    res = calc.evaluate(direct(channel="website", payment_mode="mixed", gateway_pct=3, site_cost=0))
+    fee = next(l for l in res.headline.lines if "higher one" in l.label)
+    assert fee.amount == pytest.approx(1050 * 0.04) and fee.basis == "assumption"
+    assert any("cautious" in a for a in res.assumptions)
+
+
+def test_unknown_return_charge_is_a_labelled_assumption():
+    res = calc.evaluate(direct(return_charge=None))
+    ret = next(l for l in res.headline.lines if l.label.startswith("Cost of returned"))
+    assert ret.basis == "assumption" and ret.amount == pytest.approx(0.25 * (20 + 180 + 180))
+
+
+def test_unknown_payment_mode_is_treated_as_cod_and_labelled():
+    res = calc.evaluate(direct(payment_mode=None))
+    assert any("Cash on Delivery" in a for a in res.assumptions)
+    assert next(l for l in res.headline.lines if "COD" in l.label).basis == "assumption"
+
+
+def test_unknown_direct_costs_are_listed_not_guessed():
+    res = calc.evaluate(direct(courier=None, cod_fee_pct=None))
+    joined = " ".join(res.not_included)
+    assert "Courier charge was unknown" in joined and "Courier COD fee was unknown" in joined
+
+
+def test_social_needs_no_commission():
+    assert calc.evaluate(direct(commission_pcts=[])).status == "ok"
+
+
+def test_roi_and_price_table():
+    res = calc.evaluate(base())
+    rows = res.price_table
+    prices = [r["price"] for r in rows]
+    assert prices == sorted(prices) and 900 in prices and len(rows) == 5
+    mine = next(r for r in rows if r["price"] == 900)
+    assert mine["label"] == "your price" and mine["net"] == res.headline.net_per_piece
+    nets = [r["net"] for r in rows]
+    assert nets == sorted(nets)  # higher price, more kept (same costs)
+    assert res.headline.roi == pytest.approx(res.headline.net_per_piece / 400 * 100, abs=0.01)
+
+
+def test_price_table_marks_market_median():
+    res = calc.evaluate(base(), market_median=799)
+    assert any(r["price"] == 799 and "median" in r["label"] for r in res.price_table)
+
+
+def test_headline_is_the_cautious_case():
+    res = calc.evaluate(base(commission_pcts=[17, 18.5], return_rate=None))
+    h = res.headline
+    assert h.commission_pct == 18.5 and h.return_rate == 20 and h.return_rate_basis == "scenario"
+
+
+def test_from_intake_reads_direct_channel_fields():
+    vals = {k: {"value": v, "status": "given"} for k, v in dict(
+        price=900, cost=300, quantity=100, min_margin=10, payment_mode="cod", courier=180, cod_fee=4,
+        return_charge=120, delivery_fee=150, gateway=3, site_cost=8000, tax_pct=2).items()}
+    i = calc.from_intake(vals, [], channel="website")
+    assert (i.channel, i.courier, i.cod_fee_pct, i.gateway_pct, i.site_cost, i.tax_pct) == ("website", 180, 4, 3, 8000, 2)
+    vals["payment_mode"] = {"value": "cod", "status": "assumed"}
+    assert calc.from_intake(vals, [], channel="social").payment_mode is None  # assumed stays visibly assumed
