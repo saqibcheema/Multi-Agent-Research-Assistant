@@ -12,14 +12,19 @@ from .research_assistant import run_research_assistant
 
 _RUNNING_TASKS: dict[str, asyncio.Task] = {}
 
+SCROLL_TO_BOTTOM = (
+    "setTimeout(() => document.getElementById('chat-end')"
+    "?.scrollIntoView({behavior: 'smooth', block: 'end'}), 60)"
+)
+
 
 class State(rx.State):
+    """Chat state. Each message is a dict: role ('user' | 'assistant' | 'error'),
+    text (plain text or Markdown), html (rendered Markdown for assistant)."""
+
+    messages: list[dict[str, str]] = []
     query: str = ""
     logs: list[str] = []
-    report_markdown: str = ""
-    report_html: str = ""
-    trace_url: str = ""
-    error: str = ""
     is_running: bool = False
     status: str = "Ready"
     active_run_id: int = 0
@@ -38,15 +43,13 @@ class State(rx.State):
             return True
         return False
 
-    def clear_all(self) -> None:
+    def clear_all(self):
+        """Start a new chat."""
         self._cancel_active_task()
         self.active_run_id += 1
+        self.messages = []
         self.query = ""
         self.logs = []
-        self.report_markdown = ""
-        self.report_html = ""
-        self.trace_url = ""
-        self.error = ""
         self.is_running = False
         self.status = "Ready"
         self.step_started_at = 0.0
@@ -54,14 +57,17 @@ class State(rx.State):
     def stop_report(self) -> None:
         if not self.is_running:
             return
-        now = time.monotonic()
-        elapsed = max(0.0, now - self.step_started_at) if self.step_started_at else 0.0
         self._cancel_active_task()
+        self.active_run_id += 1
         self.is_running = False
-        self.error = ""
         self.status = "Stopped"
-        self.step_started_at = now
-        self.logs.append(f"{elapsed:.1f}s  Research stopped by user.")
+        self.messages.append(
+            {"role": "error", "text": "Stopped by you.", "html": ""}
+        )
+
+    def use_suggestion(self, text: str):
+        self.query = text
+        return State.run_report
 
     async def _log(self, message: str) -> None:
         async with self:
@@ -69,6 +75,7 @@ class State(rx.State):
             elapsed = max(0.0, now - self.step_started_at) if self.step_started_at else 0.0
             self.step_started_at = now
             self.logs.append(f"{elapsed:.1f}s  {message}")
+            self.logs = self.logs[-6:]
 
     def handle_key_down(self, key: str):
         if key == "Enter":
@@ -79,60 +86,62 @@ class State(rx.State):
         task = asyncio.current_task()
         run_id = 0
         async with self:
-            query = self.query.strip()
-            if not query:
-                self.error = ""
+            question = self.query.strip()
+            if not question or self.is_running:
                 return
             self.active_run_id += 1
             run_id = self.active_run_id
             if task is not None:
                 _RUNNING_TASKS[self._client_token()] = task
+            self.messages.append({"role": "user", "text": question, "html": ""})
+            self.query = ""
             self.logs = []
-            self.report_markdown = ""
-            self.report_html = ""
-            self.trace_url = ""
-            self.error = ""
             self.is_running = True
             self.status = "Researching"
             self.step_started_at = time.monotonic()
+        yield rx.call_script(SCROLL_TO_BOTTOM)
 
         try:
-            report, trace_url = await run_research_assistant(query, progress=self._log)
+            report, _trace_url = await run_research_assistant(question, progress=self._log)
+            markdown_text = plain_markdown(report.markdown_report)
             async with self:
-                self.report_markdown = plain_markdown(report.markdown_report)
-                self.report_html = markdown_to_html(self.report_markdown)
-                self.trace_url = trace_url
-                self.status = "Complete"
+                if self.active_run_id == run_id:
+                    self.messages.append(
+                        {
+                            "role": "assistant",
+                            "text": markdown_text,
+                            "html": markdown_to_html(markdown_text),
+                        }
+                    )
+                    self.status = "Ready"
         except asyncio.CancelledError:
             async with self:
                 if self.active_run_id == run_id:
-                    self.error = ""
                     self.status = "Stopped"
         except Exception as exc:
             async with self:
                 if self.active_run_id == run_id:
-                    self.error = str(exc)
+                    self.messages.append(
+                        {"role": "error", "text": f"Something went wrong: {exc}", "html": ""}
+                    )
                     self.status = "Failed"
         finally:
             async with self:
                 if self.active_run_id == run_id:
                     self.is_running = False
                     _RUNNING_TASKS.pop(self._client_token(), None)
+        yield rx.call_script(SCROLL_TO_BOTTOM)
 
-    def download_markdown(self):
-        if not self.report_markdown:
-            return rx.window_alert("Generate a report before downloading.")
-        return rx.download(data=self.report_markdown, filename="research-report.md")
-
-    def download_pdf(self):
-        if not self.report_markdown:
-            return rx.window_alert("Generate a report before downloading.")
+    def download_pdf(self, markdown_text: str):
+        if not markdown_text:
+            return rx.toast.error("Nothing to download yet.")
         try:
-            pdf_bytes = markdown_to_pdf_bytes(self.report_markdown)
-        except ImportError:
-            return rx.window_alert(
-                "PDF support is not installed. Run: pip install -r requirements.txt"
-            )
+            pdf_bytes = markdown_to_pdf_bytes(markdown_text)
         except Exception as exc:
-            return rx.window_alert(f"Could not generate PDF: {exc}")
-        return rx.download(data=pdf_bytes, filename="research-report.pdf")
+            return rx.toast.error(f"Could not generate PDF: {exc}")
+        return rx.download(data=pdf_bytes, filename="launchcheck-report.pdf")
+
+    def download_markdown(self, markdown_text: str):
+        if not markdown_text:
+            return rx.toast.error("Nothing to download yet.")
+        return rx.download(data=markdown_text, filename="launchcheck-report.md")
