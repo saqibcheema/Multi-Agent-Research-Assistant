@@ -1,0 +1,12 @@
+LaunchCheck PK
+This project is a modified version of "Multi-Agent Research Assistant"
+by Abid Ali Awan (https://github.com/kingabzpro/Multi-Agent-Research-Assistant),
+licensed under the Apache License 2.0 (see LICENSE).
+
+Based on the guide "How to Build a Multi-Agent Research Assistant in Python"
+(MachineLearningMastery, 21 May 2026).
+
+Changes made in this fork:
+- OpenAI replaced with Nebius Token Factory (OpenAI-compatible API); tracing disabled.
+- Reworked for a Daraz seller launch check (intake questions, fee and risk research,
+  calculator, source buttons), built during the Agents at Work hackathon (Olostep).

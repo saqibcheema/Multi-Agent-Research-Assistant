@@ -12,22 +12,40 @@ from typing import Any
 
 from agents import (
     Agent,
+    OpenAIChatCompletionsModel,
     Runner,
     custom_span,
-    flush_traces,
     function_tool,
     gen_trace_id,
+    set_tracing_disabled,
     trace,
 )
 from dotenv import load_dotenv
 from olostep import Olostep
+from openai import AsyncOpenAI
 from pydantic import BaseModel, Field
 
 load_dotenv()
 
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+# Changed from the original guide: Nebius Token Factory (OpenAI-compatible)
+# replaces OpenAI. See NOTICE for attribution.
+NEBIUS_API_KEY = os.getenv("NEBIUS_API_KEY")
+NEBIUS_BASE_URL = os.getenv("NEBIUS_BASE_URL", "https://api.tokenfactory.nebius.com/v1/")
 OLOSTEP_API_KEY = os.getenv("OLOSTEP_API_KEY")
-MODEL = os.getenv("OPENAI_MODEL", "gpt-5.4-mini")
+NEBIUS_MODEL = os.getenv("NEBIUS_MODEL", "openai/gpt-oss-120b")
+
+# Pass the model as an explicit object. A plain string such as "openai/gpt-oss-120b"
+# would be read by the Agents SDK as "provider openai" and the prefix would be
+# stripped, so Nebius would be asked for "gpt-oss-120b", which does not exist.
+# Nebius supports Chat Completions, not the OpenAI Responses API.
+_nebius_client = AsyncOpenAI(
+    base_url=NEBIUS_BASE_URL,
+    api_key=NEBIUS_API_KEY or "missing-key",  # run_research_assistant() checks the real key
+)
+MODEL = OpenAIChatCompletionsModel(model=NEBIUS_MODEL, openai_client=_nebius_client)
+
+# Traces upload to OpenAI and need an OpenAI key, which we do not use.
+set_tracing_disabled(True)
 
 warnings.filterwarnings("ignore", message=".*extra field.*SDK model.*")
 
@@ -75,15 +93,11 @@ async def emit_progress(message: str) -> None:
         await callback(message)
 
 
-def openai_trace_url(trace_id: str) -> str:
-    return f"https://platform.openai.com/logs/trace?trace_id={trace_id}"
-
-
 def environment_status() -> tuple[bool, list[str], str, str]:
     missing = [
         name
         for name, value in {
-            "OPENAI_API_KEY": OPENAI_API_KEY,
+            "NEBIUS_API_KEY": NEBIUS_API_KEY,
             "OLOSTEP_API_KEY": OLOSTEP_API_KEY,
         }.items()
         if not value
@@ -374,15 +388,15 @@ manager_agent = Agent(
 async def run_research_assistant(
     query: str, progress: ProgressCallback | None = None
 ) -> tuple[MarkdownResearchReport, str]:
-    if not OPENAI_API_KEY:
+    if not NEBIUS_API_KEY:
         raise RuntimeError(
-            "OPENAI_API_KEY is not set. Add it to .env and restart the app."
+            "NEBIUS_API_KEY is not set. Add it to .env and restart the app."
         )
     require_olostep_key()
 
     token = _progress_callback.set(progress)
     trace_id = gen_trace_id()
-    trace_url = openai_trace_url(trace_id)
+    trace_url = ""  # OpenAI tracing is disabled; kept so state.py is unchanged.
 
     try:
         await emit_progress("Starting manager research agent.")
@@ -406,9 +420,7 @@ Return a polished, reader-friendly Markdown research report with substantial det
             with custom_span("manager.run", {"query": query}):
                 result = await Runner.run(manager_agent, prompt, max_turns=30)
 
-        await emit_progress("Manager run completed. Flushing OpenAI traces.")
-        flush_traces()
-        await emit_progress("Trace flushed. Rendering Markdown report.")
+        await emit_progress("Manager run completed. Rendering Markdown report.")
         return result.final_output, trace_url
     finally:
         _progress_callback.reset(token)

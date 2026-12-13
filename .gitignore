@@ -231,3 +231,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# LaunchCheck local files
+cache/
+HACKATHON_CONTEXT.md
+BUILD_PLAN.md
+.env.*
+!.env.template
+
+# Reflex
+reflex.lock/
