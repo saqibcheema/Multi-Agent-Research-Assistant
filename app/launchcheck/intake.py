@@ -34,6 +34,7 @@ class Field:
     # choice fields: (value, label, regex) tried in order
     choices: tuple[tuple[str, str, str], ...] = ()
     supported: tuple[str, ...] = ()  # choice values we can actually analyse today
+    optional: bool = False  # left out of the form = simply not included (never asked again, never guessed)
 
 
 FIELDS: tuple[Field, ...] = (
@@ -119,6 +120,27 @@ FIELDS: tuple[Field, ...] = (
 )
 
 FIELD_BY_KEY = {f.key: f for f in FIELDS}
+
+# Fields used by the channel-aware one-message forms (Instagram / Facebook / WhatsApp, own website, compare).
+FORM_ONLY_FIELDS: tuple[Field, ...] = (
+    Field("courier", "Courier charge per parcel", "How much does your **courier charge you per parcel** (Rs)?",
+          "money", allow_zero=True, hint="Your courier's rate for one parcel; a rough number is fine."),
+    Field("cod_fee", "Courier COD fee", "What **% does your courier keep for collecting cash on delivery**? Say 0 if none.",
+          "percent", allow_zero=True, hint="It is on your courier's rate sheet; a rough number is fine."),
+    Field("return_charge", "Charge per returned parcel", "How much do you pay **when a parcel comes back** (Rs)?",
+          "money", allow_zero=True, hint="If you don't know, I will assume a return costs the same as sending, and say so."),
+    Field("delivery_fee", "Delivery fee the customer pays you",
+          "How much **delivery fee does the customer pay you** per order (Rs)? Say 0 if delivery is free.",
+          "money", allow_zero=True, hint="Say 0 if you offer free delivery."),
+    Field("gateway", "Payment gateway fee", "What **% does your payment gateway keep** on prepaid orders?",
+          "percent", allow_zero=True, hint="It is on your gateway's pricing page; a rough number is fine."),
+    Field("site_cost", "Website cost for this batch",
+          "How much will your **website cost for this batch** (theme, apps, hosting; Rs)? Say 0 if none.",
+          "money", allow_zero=True, hint="A rough total is fine."),
+    Field("tax_pct", "Tax you pay on sales", "What **% tax do you pay on your sales**? Leave it empty if you are not sure.",
+          "percent", allow_zero=True, optional=True, hint="Optional. This is not tax advice; please check with an accountant."),
+)
+ALL_FIELDS: dict[str, Field] = {**FIELD_BY_KEY, **{f.key: f for f in FORM_ONLY_FIELDS}}
 
 # Fields where we may state an assumption (never silently). key -> (value, reason)
 ASSUMPTIONS: dict[str, tuple[str, str]] = {
@@ -310,6 +332,8 @@ def step(session: dict, text: str) -> tuple[dict, str]:
     s = copy.deepcopy(session)
     text = (text or "").strip()
     phase = s["phase"]
+    if phase == "channel":
+        return _channel(s, text)
     if phase == "form":
         return _form(s, text)
     if phase == "missing":
@@ -329,10 +353,59 @@ def step(session: dict, text: str) -> tuple[dict, str]:
 # One-message form: show every item up front, parse one reply, then ask ONLY about what is missing.
 # ---------------------------------------------------------------------------
 
+CHANNELS: dict[str, str] = {
+    "daraz": "Daraz",
+    "social": "Instagram / Facebook / WhatsApp",
+    "website": "Own website",
+    "compare": "Compare all three",
+}
+FORM_KEYS: dict[str, tuple[str, ...]] = {
+    "daraz": ("product", "category", "cost", "quantity", "price", "min_margin",
+              "shipping", "packaging", "ads", "return_rate", "tax_pct"),
+    "social": ("product", "cost", "quantity", "price", "min_margin", "payment_mode",
+               "courier", "cod_fee", "return_charge", "delivery_fee", "packaging", "ads", "return_rate", "tax_pct"),
+    "website": ("product", "cost", "quantity", "price", "min_margin", "payment_mode",
+                "courier", "cod_fee", "return_charge", "delivery_fee", "gateway", "site_cost",
+                "packaging", "ads", "return_rate", "tax_pct"),
+    "compare": ("product", "category", "cost", "quantity", "price", "min_margin", "payment_mode",
+                "shipping", "courier", "cod_fee", "return_charge", "delivery_fee", "gateway", "site_cost",
+                "packaging", "ads", "return_rate", "tax_pct"),
+}
+_TEMPLATE_LABELS: dict[str, str] = {
+    "product": "Product",
+    "category": "Daraz category",
+    "cost": "Cost per piece (Rs)",
+    "quantity": "First batch size (pieces)",
+    "price": "Selling price (Rs)",
+    "min_margin": "Your minimum margin (%)",
+    "payment_mode": "Payment (COD / prepaid / mixed)",
+    "shipping": "Delivery cost you pay per order (Rs)",
+    "courier": "Courier charge per parcel (Rs)",
+    "cod_fee": "Courier COD fee (%)",
+    "return_charge": "Charge per returned parcel (Rs)",
+    "delivery_fee": "Delivery fee the customer pays you (Rs)",
+    "gateway": "Payment gateway fee (%)",
+    "site_cost": "Website cost for this batch (Rs)",
+    "packaging": "Packaging cost per order (Rs)",
+    "ads": "Total ad budget (Rs)",
+    "return_rate": "Expected return rate (%)",
+    "tax_pct": "Tax you pay on sales (%, optional)",
+}
+_COMPARE_LABELS = {
+    "shipping": "Daraz delivery cost you pay per order (Rs)",
+    "courier": "Courier charge per parcel, Instagram / website (Rs)",
+}
+
 _LABEL_ALIASES = (  # order matters: more specific words first ("shipping cost" is shipping, not cost)
     ("min_margin", r"margin|minimum"),
+    ("site_cost", r"website cost|site cost|hosting|shopify"),
+    ("gateway", r"gateway"),
+    ("cod_fee", r"cod fee|cod charge|collection fee"),
+    ("return_charge", r"returned parcel|return charge|per return"),
+    ("delivery_fee", r"delivery fee|customer pays|charge the customer"),
     ("packaging", r"packag|packing"),
-    ("shipping", r"shipping|courier|delivery"),
+    ("shipping", r"shipping|delivery cost"),
+    ("courier", r"courier"),
     ("ads", r"\bads?\b|advert|budget"),
     ("return_rate", r"return|refund"),
     ("tax", r"\btax|filer"),
@@ -344,54 +417,99 @@ _LABEL_ALIASES = (  # order matters: more specific words first ("shipping cost" 
     ("channel", r"where|channel|platform|\bsell"),
     ("product", r"product|item"),
 )
+# if a label points to a field this form does not have, use its sibling (courier <-> Daraz delivery cost)
+_ALIAS_EQUIV = {"tax": "tax_pct", "tax_pct": "tax", "courier": "shipping", "shipping": "courier"}
 _FORM_LINE_RE = re.compile(r"^\s*(?:(\d{1,2})\s*[.)]\s*)?(?:([^:=]{1,60}?)\s*[:=]\s*)?(.*?)\s*$")
+_SKIP_REST_RE = re.compile(r"skip\s+(?:the\s+)?(?:rest|all|remaining)(?:\s+optional)?[\s.!]*", re.I)
+_LEGACY_KEYS = tuple(f.key for f in FIELDS)
 
-FORM_TEMPLATE = (
-    "1. Product: \n"
-    "2. Where you sell (Daraz): \n"
-    "3. Daraz category: \n"
-    "4. Cost per piece (Rs): \n"
-    "5. First batch size (pieces): \n"
-    "6. Selling price (Rs): \n"
-    "7. Payment (COD / prepaid / mixed): \n"
-    "8. Packaging cost per order (Rs): \n"
-    "9. Shipping cost per order (Rs): \n"
-    "10. Total ad budget (Rs): \n"
-    "11. Your minimum margin (%): \n"
-    "12. Expected return rate (%): \n"
-    "13. Tax status (filer / non-filer): "
+
+def _keys(s: dict) -> tuple[str, ...]:
+    return tuple(s.get("keys") or _LEGACY_KEYS)
+
+
+def _f(key: str) -> Field:
+    return ALL_FIELDS[key]
+
+
+def form_template(channel: str = "daraz") -> str:
+    labels = {**_TEMPLATE_LABELS, **(_COMPARE_LABELS if channel == "compare" else {})}
+    return "\n".join(f"{n}. {labels[k]}: " for n, k in enumerate(FORM_KEYS[channel], 1)).rstrip()
+
+
+FORM_TEMPLATE = form_template("daraz")
+
+
+def detect_channel(text: str) -> str | None:
+    """Which channel a free-text message is about, or None. Several channels mentioned = compare."""
+    low = (text or "").lower()
+    if re.search(r"\bcompare\b|all three|\bboth\b|every\s*where|sab\s*(?:jagah|par)", low):
+        return "compare"
+    found = set()
+    if re.search(r"daraz", low):
+        found.add("daraz")
+    if re.search(r"insta|facebook|\bfb\b|whats\s*app|tiktok|social", low):
+        found.add("social")
+    if re.search(r"website|web\s*site|own\s*site|shopify|woo\s*commerce|online\s*store", low):
+        found.add("website")
+    if len(found) > 1:
+        return "compare"
+    return next(iter(found), None)
+
+
+def new_form_session(channel: str = "daraz") -> dict:
+    if channel not in FORM_KEYS:
+        raise ValueError(f"unknown channel: {channel}")
+    s = {"phase": "form", "idx": 0, "queue": [], "edit": None, "values": {}, "form": True,
+         "channel": channel, "keys": list(FORM_KEYS[channel])}
+    _set(s, "channel", channel, "given")
+    return s
+
+
+def new_channel_session() -> dict:
+    """Used when the first message does not say where the seller sells."""
+    return {"phase": "channel", "idx": 0, "queue": [], "edit": None, "values": {}, "form": True}
+
+
+CHANNEL_QUESTION = (
+    "Where do you want to sell? Pick one: **Daraz**, **Instagram / Facebook / WhatsApp**, "
+    "**your own website**, or **compare all three**."
 )
 
 
-def new_form_session() -> dict:
-    return {"phase": "form", "idx": 0, "queue": [], "edit": None, "values": {}, "form": True}
-
-
-def form_greeting() -> str:
+def form_greeting(channel: str = "daraz") -> str:
+    n = len(FORM_KEYS[channel])
+    where = {"daraz": "on **Daraz**", "social": "on **Instagram, Facebook or WhatsApp**",
+             "website": "on **your own website**", "compare": "on **Daraz, social media and your own website**"}[channel]
     return (
-        "Hi! I'm **LaunchCheck**. I will check what you would **really keep** per piece after Daraz fees, "
-        "returns and Cash on Delivery problems.\n\n"
-        "To save your time, I have put **all 13 things I need** in the box below. "
-        "Type your answer after each colon and send it **in one message** (Shift+Enter makes a new line).\n\n"
-        "- Not sure about something? Write **don't know** or leave the line empty. I will only ask again about what is missing, one at a time.\n"
+        f"Let's check what you would **really keep** selling {where}, after fees, delivery, returns and "
+        "Cash on Delivery problems.\n\n"
+        f"I have put **all {n} things I need** in the box below. Type your answer after each colon and send it "
+        "**in one message** (Shift+Enter makes a new line).\n\n"
+        "- Not sure? Write **don't know** or leave the line empty. I will only ask again about what is missing, one at a time.\n"
         "- A range is fine (for example **500 to 700**). I will use the average and mark it as your estimate.\n"
         "- I will **never fill in a number for you silently**."
     )
 
 
-def _field_for_line(num: str | None, label: str | None) -> Field | None:
+def _field_for_line(num: str | None, label: str | None, keys: tuple[str, ...] = _LEGACY_KEYS) -> Field | None:
     if label:
         low = label.lower()
         for key, pat in _LABEL_ALIASES:
             if re.search(pat, low):
-                return FIELD_BY_KEY[key]
-    if num and 1 <= int(num) <= len(FIELDS):
-        return FIELDS[int(num) - 1]
+                if key not in keys and _ALIAS_EQUIV.get(key) in keys:
+                    key = _ALIAS_EQUIV[key]
+                if key in keys:
+                    return _f(key)
+                break
+    if num and 1 <= int(num) <= len(keys):
+        return _f(keys[int(num) - 1])
     return None
 
 
-def parse_form(text: str) -> tuple[dict[str, str], list[str]]:
+def parse_form(text: str, keys: tuple[str, ...] | None = None) -> tuple[dict[str, str], list[str]]:
     """Split one message into {field key: raw answer}. Second value: lines that could not be matched to an item."""
+    keys = tuple(keys or _LEGACY_KEYS)
     found: dict[str, str] = {}
     ignored: list[str] = []
     for raw in re.split(r"[\r\n;]+", text or ""):
@@ -399,7 +517,7 @@ def parse_form(text: str) -> tuple[dict[str, str], list[str]]:
             continue
         m = _FORM_LINE_RE.match(raw)
         num, label, value = m.group(1), m.group(2), m.group(3)
-        f = _field_for_line(num, label)
+        f = _field_for_line(num, label, keys)
         if f is None:
             ignored.append(raw.strip())
         elif value:
@@ -407,34 +525,46 @@ def parse_form(text: str) -> tuple[dict[str, str], list[str]]:
     return found, ignored
 
 
+def _channel(s: dict, text: str) -> tuple[dict, str]:
+    ch = detect_channel(text)
+    if ch is None:
+        return s, "Sorry, I did not catch that. " + CHANNEL_QUESTION
+    return new_form_session(ch), form_greeting(ch)
+
+
 def _form(s: dict, text: str) -> tuple[dict, str]:
-    found, ignored = parse_form(text)
+    keys = _keys(s)
+    found, ignored = parse_form(text, keys)
+    template = form_template(s.get("channel", "daraz"))
     if not found and not ignored:
-        return s, "I did not see any answers. Please fill in the list and send it in one message:\n\n```\n" + FORM_TEMPLATE + "\n```"
+        return s, "I did not see any answers. Please fill in the list and send it in one message:\n\n```\n" + template + "\n```"
     if not found:
         return s, ("I could not match your message to the items. Please keep each answer on its own line, "
-                   "starting with its number or name:\n\n```\n" + FORM_TEMPLATE + "\n```")
+                   "starting with its number or name:\n\n```\n" + template + "\n```")
     notes: list[str] = []
     issues: dict[str, str] = {}
-    for f in FIELDS:
-        if f.key not in found:
-            _set(s, f.key, None, "unknown")  # not given yet: asked below, assumed (if allowed), or left unknown
+    for key in keys:
+        f = _f(key)
+        if key not in found:
+            _set(s, key, None, "unknown")  # not given yet: asked below, assumed (if allowed), or left unknown
             continue
-        p = parse_answer(f, found[f.key])
+        p = parse_answer(f, found[key])
         if p.kind == "invalid":
-            issues[f.key] = p.message
-            _set(s, f.key, None, "unknown")
+            issues[key] = p.message
+            _set(s, key, None, "unknown")
         elif p.kind == "unknown":
-            _set(s, f.key, None, "unknown")
+            _set(s, key, None, "unknown")
         else:
-            _set(s, f.key, p.value, "estimate" if p.estimate else "given")
+            _set(s, key, p.value, "estimate" if p.estimate else "given")
             if p.note:
                 notes.append(f"{f.label}: {p.note}")
-    # ask only about items that are absent or unreadable (assumption fields that are simply absent get a labelled assumption)
-    s["queue"] = [f.key for f in FIELDS
-                  if f.key in issues or (f.key not in found and f.key not in ASSUMPTIONS)]
+    # ask only about items that are absent or unreadable; absent assumption fields get a labelled assumption,
+    # absent optional fields are simply not included
+    s["queue"] = [k for k in keys
+                  if k in issues or (k not in found and k not in ASSUMPTIONS and not _f(k).optional)]
     s["issues"] = issues
-    head = f"Thanks, I read **{len(found) - len(issues)} of {len(FIELDS)}** items."
+    read = sum(1 for k in keys if k in found and k not in issues)
+    head = f"Thanks, I read **{read} of {len(keys)}** items."
     if notes:
         head += "\n\n" + "\n".join(f"- {n}" for n in notes)
     if ignored:
@@ -442,21 +572,33 @@ def _form(s: dict, text: str) -> tuple[dict, str]:
     if not s["queue"]:
         return _begin_recheck(s, head + "\n\n", only_hard=True)
     s["phase"] = "missing"
-    names = ", ".join(FIELD_BY_KEY[k].label for k in s["queue"])
+    names = ", ".join(_f(k).label for k in s["queue"])
     return s, f"{head}\n\nI still need: **{names}**. I will ask one at a time.\n\n" + _missing_question(s)
 
 
 def _missing_question(s: dict) -> str:
     key = s["queue"][0]
-    f = FIELD_BY_KEY[key]
+    f = _f(key)
     problem = s.get("issues", {}).get(key)
     pre = f"{problem}\n\n" if problem else ""
-    return pre + f"**{f.label}**: {f.question}\n\n_({f.hint or 'A rough answer is fine.'} Say **don't know** if you are unsure.)_"
+    tail = "" if f.hard else " Say **don't know** if you are unsure."
+    return pre + f"**{f.label}**: {f.question}\n\n_({f.hint or 'A rough answer is fine.'}{tail})_"
 
 
 def _missing(s: dict, text: str) -> tuple[dict, str]:
+    if _SKIP_REST_RE.fullmatch(text.strip()):
+        hard = [k for k in s["queue"] if _f(k).hard]
+        for k in s["queue"]:
+            if not _f(k).hard:
+                _set(s, k, None, "unknown")
+        s["queue"] = hard
+        s.get("issues", {}).clear()
+        prefix = "Okay, I left the rest unknown. The report will say what is not included.\n\n"
+        if s["queue"]:
+            return s, prefix + _missing_question(s)
+        return _begin_recheck(s, prefix, only_hard=True)
     key = s["queue"][0]
-    f = FIELD_BY_KEY[key]
+    f = _f(key)
     p = parse_answer(f, text)
     if p.kind == "invalid":
         return s, f"{p.message}\n\n" + _missing_question({**s, "issues": {}})
@@ -471,6 +613,29 @@ def _missing(s: dict, text: str) -> tuple[dict, str]:
     if s["queue"]:
         return s, prefix + _missing_question(s)
     return _begin_recheck(s, prefix, only_hard=True)
+
+
+def quick_replies(s: dict) -> list[dict[str, str]]:
+    """One-tap answers shown above the box for the current question: [{label, value}]."""
+    phase = s.get("phase")
+    if phase == "channel":
+        return [{"label": "Daraz", "value": "Daraz"}, {"label": "Instagram / Facebook", "value": "Instagram"},
+                {"label": "My own website", "value": "website"}, {"label": "Compare all three", "value": "compare"}]
+    if phase == "confirm":
+        return [{"label": "Yes, run the check", "value": "yes"}]
+    if phase == "editing":
+        return [{"label": "Cancel", "value": "cancel"}]
+    if phase in ("missing", "recheck") and s.get("queue"):
+        f = _f(s["queue"][0])
+        out = [{"label": lbl, "value": lbl} for v, lbl, _ in f.choices if not f.supported or v in f.supported]
+        if f.allow_zero and f.kind == "money":
+            out.append({"label": "0", "value": "0"})
+        if not f.hard:
+            out.append({"label": "Don't know", "value": "don't know"})
+        if phase == "missing" and sum(1 for k in s["queue"] if not _f(k).hard) > 1:
+            out.append({"label": "Skip the rest", "value": "skip the rest"})
+        return out
+    return []
 
 
 def _asking(s: dict, text: str) -> tuple[dict, str]:
@@ -493,10 +658,10 @@ def _asking(s: dict, text: str) -> tuple[dict, str]:
 
 def _begin_recheck(s: dict, prefix: str, only_hard: bool = False) -> tuple[dict, str]:
     for key, (value, _why) in ASSUMPTIONS.items():
-        if s["values"].get(key, {}).get("status") == "unknown":
+        if key in _keys(s) and s["values"].get(key, {}).get("status") == "unknown":
             _set(s, key, value, "assumed")
-    s["queue"] = [f.key for f in FIELDS
-                  if s["values"].get(f.key, {}).get("status") == "unknown" and (f.hard or not only_hard)]
+    s["queue"] = [k for k in _keys(s)
+                  if s["values"].get(k, {}).get("status") == "unknown" and (_f(k).hard or not only_hard)]
     if not s["queue"]:
         return _begin_confirm(s, prefix)
     s["phase"] = "recheck"
@@ -506,14 +671,14 @@ def _begin_recheck(s: dict, prefix: str, only_hard: bool = False) -> tuple[dict,
 
 
 def _recheck_question(s: dict) -> str:
-    f = FIELD_BY_KEY[s["queue"][0]]
+    f = _f(s["queue"][0])
     if f.hard:
         return f"I **need** this to do the calculation: **{f.label}**. {f.hint}\n\n{f.question}"
     return f"**{f.label}**: {f.hint}\n\n{f.question}"
 
 
 def _recheck(s: dict, text: str) -> tuple[dict, str]:
-    f = FIELD_BY_KEY[s["queue"][0]]
+    f = _f(s["queue"][0])
     p = parse_answer(f, text)
     if p.kind == "invalid":
         return s, f"{p.message}\n\n{_recheck_question(s)}"
@@ -548,14 +713,14 @@ STATUS_LABEL = {
 
 def summary_markdown(s: dict) -> str:
     rows = ["| # | Item | Your input | Status |", "|---|---|---|---|"]
-    for i, f in enumerate(FIELDS, 1):
+    for i, f in enumerate((_f(k) for k in _keys(s)), 1):
         v = s["values"].get(f.key, {"value": None, "status": "unknown"})
         rows.append(f"| {i} | {f.label} | {fmt_value(f, v['value'])} | {STATUS_LABEL[v['status']]} |")
     notes = []
     for key, (_val, why) in ASSUMPTIONS.items():
-        if s["values"].get(key, {}).get("status") == "assumed":
+        if key in _keys(s) and s["values"].get(key, {}).get("status") == "assumed":
             notes.append(f"- **{FIELD_BY_KEY[key].label}** is assumed. {why}")
-    if any(v["status"] == "unknown" for v in s["values"].values()):
+    if any(s["values"].get(k, {}).get("status") == "unknown" for k in _keys(s)):
         notes.append("- **Unknown** items stay unknown. I will show what-if scenarios for them and never a silent guess.")
     if any(v["status"] == "estimate" for v in s["values"].values()):
         notes.append("- **Your estimate** values are your own guesses, not verified data. The report will say so.")
@@ -566,22 +731,23 @@ def _confirm(s: dict, text: str) -> tuple[dict, str]:
     m = _EDIT_RE.match(text.strip())
     if m:
         n = int(m.group(1))
-        if not 1 <= n <= len(FIELDS):
-            return s, f"Pick a number from 1 to {len(FIELDS)}, for example **edit 4**."
-        f = FIELDS[n - 1]
+        keys = _keys(s)
+        if not 1 <= n <= len(keys):
+            return s, f"Pick a number from 1 to {len(keys)}, for example **edit 4**."
+        f = _f(keys[n - 1])
         s["phase"], s["edit"] = "editing", f.key
         return s, f"Okay, let's change **{f.label}**.\n\n{f.question}"
     if _YES_RE.fullmatch(text.strip()):
         s["phase"] = "done"
         return s, (
-            "Inputs saved. Now I am reading live Daraz prices and seller discussions with Olostep, then I will "
+            "Inputs saved. Now I am reading live market prices and seller discussions with Olostep, then I will "
             "calculate what you would really keep. This takes about a minute."
         )
     return s, "Please reply **yes** to continue, or **edit 4** (any item number) to change one."
 
 
 def _editing(s: dict, text: str) -> tuple[dict, str]:
-    f = FIELD_BY_KEY[s["edit"]]
+    f = _f(s["edit"])
     if _CANCEL_RE.fullmatch(text.strip()):
         s["phase"], s["edit"] = "confirm", None
         return s, "No change made.\n\n" + summary_markdown(s) + "\n\nReply **yes** to continue, or **edit N** to change one."
